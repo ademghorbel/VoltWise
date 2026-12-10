@@ -1,0 +1,23 @@
+{
+  "model": "RandomForestRegressor(n_estimators=300, min_samples_leaf=5)",
+  "trained_on": "Open-Meteo forecast weather, average of ecmwf_ifs025 + meteofrance_seamless",
+  "features": [
+    "hour_sin",
+    "hour_cos",
+    "Vitesse vent(m/s)",
+    "Humidit\u00e9 ambiante(%RH)",
+    "Temp\u00e9rature ambiante(\u2103)",
+    "Irradiation transitoire pente(W/\u33a1)",
+    "irr_x_temp"
+  ],
+  "training_period": [
+    "2024-05-18 00:00:00",
+    "2025-01-16 05:00:00"
+  ],
+  "training_hours": 5588,
+  "fallback_k_kw_per_wm2": 0.004050723998062748,
+  "sklearn_version": "1.3.2",
+  "backtest_mae_kw": 0.177,
+  "backtest_note": "experiments/model_choice.py, monthly backtest Aug 2024 - Jan 2025",
+  "trained": "2026-12-10"
+}

@@ -7,6 +7,8 @@ import pandas as pd
 from datetime import datetime, timedelta
 from typing import Dict, List, Tuple
 
+from config import WEATHER_MODELS, WIND, HUMIDITY, TEMPERATURE, IRRADIANCE
+
 GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 HOURLY_VARS = ("temperature_2m,relative_humidity_2m,wind_speed_10m,cloud_cover,weather_code,precipitation,"
@@ -14,8 +16,16 @@ HOURLY_VARS = ("temperature_2m,relative_humidity_2m,wind_speed_10m,cloud_cover,w
 # Irradiance on a tilted panel, like the model's "Irradiation transitoire pente" feature
 PANEL_TILT = 30      # degrees
 PANEL_AZIMUTH = 0    # 0 = facing the equator (south in the northern hemisphere)
-# Forecast models to average (European, American, German, French); averaging smooths each one's bias
-MODELS = ["ecmwf_ifs025", "gfs_seamless", "icon_seamless", "meteofrance_seamless"]
+# Forecast models to average: ECMWF + Meteo-France, the most accurate pair for Sfax (experiments/weather_test.py)
+MODELS = WEATHER_MODELS
+MODEL_VARS = ('global_tilted_irradiance', 'temperature_2m', 'relative_humidity_2m', 'wind_speed_10m')
+
+
+def _model_weather(hourly: Dict, i: int) -> Dict:
+    """Weather the model uses for hour i. Open-Meteo labels an hour by its END (value at 11:00 = 10:00-11:00)
+    while the plant data labels it by its START, so the model was trained with the next hour's values."""
+    j = min(i + 1, len(hourly['time']) - 1)
+    return {var: hourly[var][j] for var in MODEL_VARS}
 
 # WMO weather codes -> (condition, description), same style as before
 WMO_CODES = {
@@ -103,7 +113,8 @@ class WeatherDataFetcher:
         i = hourly['time'].index(nearest.strftime('%Y-%m-%dT%H:%M'))
         data['hourly'] = hourly
         data['current'] = {'time': data['current']['time'],
-                           **{var: hourly[var][i] for var in HOURLY_VARS.split(',')}}
+                           **{var: hourly[var][i] for var in HOURLY_VARS.split(',')},
+                           'model_weather': _model_weather(hourly, i)}
         return data
     
     def get_current_weather(self, city: str, country_code: str = "") -> Dict:
@@ -130,6 +141,7 @@ class WeatherDataFetcher:
                     'condition': condition,
                     'clouds': cur['cloud_cover'],
                     'irradiance': cur.get('global_tilted_irradiance'),
+                    'model_weather': cur['model_weather'],
                     'timestamp': datetime.fromisoformat(cur['time'])
                 }
             }
@@ -170,6 +182,7 @@ class WeatherDataFetcher:
                     'clouds': h['cloud_cover'][i],
                     'rain': h['precipitation'][i] or 0,
                     'irradiance': (h.get('global_tilted_irradiance') or [None] * len(h['time']))[i],
+                    'model_weather': _model_weather(h, i),
                 })
             
             return {
@@ -213,49 +226,35 @@ class WeatherDataFetcher:
     
     def format_for_model(self, weather_data: Dict) -> Dict:
         """
-        Format weather data to match model input columns
-        
+        Format weather data into the model's input columns (see model_utils.ModelManager.prepare_features)
+
         Args:
-            weather_data: Weather data dictionary from API
-        
+            weather_data: Weather data dictionary from get_current_weather / get_forecast
+
         Returns:
-            Dictionary with columns matching the ML model
+            Dictionary with the hour and the raw weather columns, named as in the plant data
         """
         timestamp = weather_data['timestamp']
-        
-        # Calculate hour of day
         hour = timestamp.hour
-        
-        # One-hot encode day of week
-        day_name = timestamp.strftime('%A')
-        day_columns = {
-            'day_Friday': 1 if day_name == 'Friday' else 0,
-            'day_Monday': 1 if day_name == 'Monday' else 0,
-            'day_Saturday': 1 if day_name == 'Saturday' else 0,
-            'day_Sunday': 1 if day_name == 'Sunday' else 0,
-            'day_Thursday': 1 if day_name == 'Thursday' else 0,
-            'day_Tuesday': 1 if day_name == 'Tuesday' else 0,
-            'day_Wednesday': 1 if day_name == 'Wednesday' else 0,
-        }
-        
+        mw = weather_data.get('model_weather') or {
+            'global_tilted_irradiance': weather_data.get('irradiance'), 'temperature_2m': weather_data['temperature'],
+            'relative_humidity_2m': weather_data['humidity'], 'wind_speed_10m': weather_data['wind_speed']}
+
         # Forecast irradiance from Open-Meteo, or a rough estimate from cloud cover if missing
-        irradiation = weather_data.get('irradiance')
+        irradiation = mw.get('global_tilted_irradiance')
         if irradiation is None:
             irradiation = self.estimate_irradiation(weather_data['clouds'], hour)
-        
-        formatted_data = {
+
+        return {
             'hour': hour,
-            'Vitesse vent(m/s)': weather_data['wind_speed'],
-            'Humidité ambiante(%RH)': weather_data['humidity'],
-            'Température ambiante(℃)': weather_data['temperature'],
-            'Irradiation transitoire pente(W/㎡)': irradiation,
-            **day_columns,
+            WIND: mw.get('wind_speed_10m') or 0,
+            HUMIDITY: mw.get('relative_humidity_2m') or 0,
+            TEMPERATURE: mw.get('temperature_2m') or 0,
+            IRRADIANCE: irradiation,
             'timestamp': timestamp,
             'weather_condition': weather_data['condition'],
             'cloud_coverage': weather_data['clouds']
         }
-        
-        return formatted_data
 
 def get_weather_data(city: str, country_code: str = "") -> Tuple[Dict, Dict]:
     """

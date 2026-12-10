@@ -270,7 +270,7 @@ def hero(live: bool, status_text: str, compact: bool = False):
   {_logo_tag()}
   <div><span class="vw-pill"><span class="{dot}"></span>{status_text}</span></div>
   <h1 class="vw-title">Solar intelligence<br>for the <span class="accent">grid ahead<svg viewBox="0 0 100 10" preserveAspectRatio="none"><path d="M0 5 Q 50 10 100 5" stroke="currentColor" stroke-width="2" fill="none"/></svg></span></h1>
-  <p class="vw-sub">Forecast photovoltaic output from live weather with a fine-tuned XGBoost model, then let an AI agent decide when to charge or discharge your battery.</p>
+  <p class="vw-sub">Forecast photovoltaic output from live weather with a Random Forest model, then let an AI agent decide when to charge or discharge your battery.</p>
 </div>"""), unsafe_allow_html=True)
 
 
@@ -292,5 +292,5 @@ def chip(label: str, ok: bool):
 
 def footer():
     st.markdown('<div class="vw-footer"><div class="big">VOLTWISE</div>'
-                '<div class="small">Solar forecasting · XGBoost · Open-Meteo · OpenRouter</div></div>',
+                '<div class="small">Solar forecasting · Random Forest · Open-Meteo · OpenRouter</div></div>',
                 unsafe_allow_html=True)

@@ -48,7 +48,7 @@ def initialize_components():
         model_status = "Using Demo Mode (no trained model loaded)"
     else:
         prediction_engine = model_manager
-        model_status = "Fine-tuned XGBoost Model Loaded"
+        model_status = model_manager.description
     
     return model_manager, prediction_engine, model_status
 
@@ -487,7 +487,7 @@ def main():
         model_ok = model_manager.model is not None
         status = (theme.chip("Weather: Open-Meteo, no key needed", True)
                   + theme.chip("OpenRouter API key" if OPENROUTER_API_KEY else "OpenRouter API key missing", bool(OPENROUTER_API_KEY))
-                  + theme.chip("XGBoost model loaded" if model_ok else "Demo mode, no model", model_ok))
+                  + theme.chip(model_manager.description if model_ok else "Demo mode, no model", model_ok))
         steps = ('<div class="vw-steps">'
                  '<div class="vw-step"><b>01</b>Type your city and country code above</div>'
                  '<div class="vw-step"><b>02</b>Optionally enable battery storage</div>'
@@ -496,7 +496,7 @@ def main():
         
         st.markdown('<div class="vw-bento">'
             + theme.card("sun", "Solar production forecasting",
-                         "Live Open-Meteo conditions go through a fine-tuned XGBoost model trained on "
+                         "Live Open-Meteo conditions go through a Random Forest model trained on "
                          "real PV plant data from Sfax, giving you power output now and over the next two days.",
                          size="big", extra=steps)
             + theme.card("chart", "48-hour outlook",

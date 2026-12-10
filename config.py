@@ -13,21 +13,24 @@ OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "nvidia/nemotron-3.5-lightning:
 
 # Weather comes from Open-Meteo (no key), see weather_api.py
 
-# Model Configuration
-MODEL_PATH = "project_model.pkl"
+# Model Configuration (v2, see train_final_model.py and experiments/)
+MODEL_PATH = "models/pv_rf_forecast.joblib"      # Random Forest trained on forecast weather
+MODEL_META_PATH = "models/model_meta.json"       # features, training info, fallback k
+# Fallback if the model file cannot be loaded: power (kW) = k x tilted irradiance (W/m²)
+FALLBACK_K = 0.00406
 
-# Feature columns as they appear in training data
-FEATURE_COLUMNS_TIMESTAMP_ONLY = [
-    'day_Friday', 'day_Monday', 'day_Saturday', 'day_Sunday', 
-    'day_Thursday', 'day_Tuesday', 'day_Wednesday', 'hour'
-]
+# Open-Meteo forecast models averaged for the weather input (best pair in experiments/weather_test.py)
+WEATHER_MODELS = ["ecmwf_ifs025", "meteofrance_seamless"]
 
-FEATURE_COLUMNS_EXOGENOUS = [
-    'hour', 'Vitesse vent(m/s)', 'Humidité ambiante(%RH)', 
-    'Température ambiante(℃)', 'Irradiation transitoire pente(W/㎡)',
-    'day_Friday', 'day_Monday', 'day_Saturday', 'day_Sunday', 
-    'day_Thursday', 'day_Tuesday', 'day_Wednesday'
-]
+# Raw weather columns, named as in the plant data
+WIND, HUMIDITY = 'Vitesse vent(m/s)', 'Humidité ambiante(%RH)'
+TEMPERATURE, IRRADIANCE = 'Température ambiante(℃)', 'Irradiation transitoire pente(W/㎡)'
+
+# Model features, in order
+FEATURE_COLUMNS = ['hour_sin', 'hour_cos', WIND, HUMIDITY, TEMPERATURE, IRRADIANCE, 'irr_x_temp']
+
+# Below this irradiance the inverter does not produce (seen in the plant data)
+MIN_IRRADIANCE = 10  # W/m²
 
 # Weather conditions mapping
 WEATHER_CONDITIONS = {

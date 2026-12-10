@@ -76,7 +76,7 @@ for c in WEATHER: bdd[c] = bdd[c].fillna(bdd[c].groupby(season_b).transform('med
 bdd[TARGET] = bdd[TARGET].fillna(0)
 
 # ---- 3. models ----
-old_model = joblib.load(REPO / 'best_model_exogenous.pkl')          # the model the app runs today
+old_model = joblib.load(REPO / 'experiments' / 'legacy' / 'best_model_exogenous.pkl')          # the model the app runs today
 OLD_COLS = old_model.get_booster().feature_names
 def old_X(w):
     X = pd.DataFrame({'hour': w.index.hour}, index=w.index)
