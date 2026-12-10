@@ -1,0 +1,8 @@
+﻿,MAE,MAE jour,énergie %
+Persistance J-1 (sans météo),0.242,0.42,-10.77
+Physique : P = k × irr,0.161,0.279,0.401
+Physique + chaleur : k × irr × (1 + γ(T−25)),0.161,0.279,0.795
+Régression linéaire,0.172,0.287,0.343
+Random Forest,0.161,0.28,-0.442
+"XGBoost petit (200, prof. 3)",0.168,0.287,1.159
+Random Forest appris sur prévision,0.151,0.262,7.479
