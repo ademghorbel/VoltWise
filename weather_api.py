@@ -150,7 +150,7 @@ class WeatherDataFetcher:
     
     def get_forecast(self, city: str, country_code: str = "", hours: int = 48) -> Dict:
         """
-        Fetch weather forecast for the next hours, in 3-hour steps (as the dashboard expects)
+        Fetch the weather forecast for the next hours, one entry per hour
         
         Args:
             city: City name
@@ -167,9 +167,9 @@ class WeatherDataFetcher:
             forecast_data = []
             for i, t in enumerate(h['time']):
                 ts = datetime.fromisoformat(t)
-                if ts <= now or ts.hour % 3 != 0:
+                if ts <= now:
                     continue
-                if len(forecast_data) >= hours // 3:
+                if len(forecast_data) >= hours:
                     break
                 condition, description = _condition(h['weather_code'][i])
                 forecast_data.append({

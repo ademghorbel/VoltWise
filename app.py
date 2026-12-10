@@ -183,7 +183,9 @@ def main():
             st.metric(
                 "Temperature",
                 f"{current_weather['temperature']:.1f}°C",
-                delta="Optimal" if 15 <= current_weather['temperature'] <= 35 else "⚠️ Suboptimal"
+                # Panels lose about 0.4% of output per °C above 25°C, so cool weather is good for PV
+                delta=("Cool, good for PV" if current_weather['temperature'] < 25
+                       else "Warm" if current_weather['temperature'] <= 35 else "⚠️ Hot, less output")
             )
         
         with col2:
@@ -278,7 +280,7 @@ def main():
         
         # Power Analysis
         theme.section("Analysis", "Power <span>production</span>")
-        display_simple_analysis(current_prediction, forecast_predictions, current_formatted)
+        display_simple_analysis(current_prediction, forecast_predictions, current_weather)
         
         st.divider()
         
@@ -449,10 +451,11 @@ def main():
         col1, col2, col3, col4 = st.columns(4)
         
         with col1:
+            next_24h = forecast_predictions[:24]
             st.metric(
                 "Avg Power (24h)",
-                f"{np.mean(forecast_predictions):.2f} kW",
-                delta=f"±{np.std(forecast_predictions):.2f} σ"
+                f"{np.mean(next_24h):.2f} kW",
+                delta=f"±{np.std(next_24h):.2f} σ"
             )
         
         with col2:
@@ -463,8 +466,8 @@ def main():
             )
         
         with col3:
-            # Predictions are in kW at 3-hour steps: first 8 steps = 24h, kW x 3h = kWh
-            total_energy = sum(forecast_predictions[:8]) * 3
+            # Predictions are in kW for each hour: sum of the next 24 hours x 1 h = kWh
+            total_energy = sum(forecast_predictions[:24])
             st.metric(
                 "Est. Energy (24h)",
                 f"{total_energy:.2f} kWh"
@@ -510,14 +513,14 @@ def main():
     
     theme.footer()
 
-def display_simple_analysis(current_prediction: float, forecast_predictions: list, current_formatted: dict):
-    """Display simple power production analysis"""
+def display_simple_analysis(current_prediction: float, forecast_predictions: list, current_weather: dict):
+    """Display simple power production analysis (weather shown = current conditions, not the model's next-hour input)"""
     
-    # Calculate metrics
-    avg_forecast = np.mean(forecast_predictions) if forecast_predictions else 0
+    # Calculate metrics (forecast is hourly: first 24 entries = next 24 hours)
+    avg_forecast = np.mean(forecast_predictions[:24]) if forecast_predictions else 0
     max_forecast = np.max(forecast_predictions) if forecast_predictions else 0
-    irradiation = current_formatted.get('Irradiation transitoire pente(W/㎡)', 0)
-    cloud_cover = current_formatted.get('cloud_coverage', 0)
+    irradiation = current_weather.get('irradiance') or 0
+    cloud_cover = current_weather.get('clouds') or 0
     
     col1, col2, col3 = st.columns([1, 1, 1])
     
@@ -540,8 +543,8 @@ def display_simple_analysis(current_prediction: float, forecast_predictions: lis
         st.markdown('<div class="vw-list"><div class="k">Current conditions</div>' + rows([
             ("Irradiation", f"{irradiation:.0f} W/m²"),
             ("Cloud cover", f"{cloud_cover:.0f}%"),
-            ("Temperature", f"{current_formatted.get('Température ambiante(℃)', 0):.1f}°C"),
-            ("Wind speed", f"{current_formatted.get('Vitesse vent(m/s)', 0):.1f} m/s"),
+            ("Temperature", f"{current_weather.get('temperature', 0):.1f}°C"),
+            ("Wind speed", f"{current_weather.get('wind_speed', 0):.1f} m/s"),
         ]) + '</div>', unsafe_allow_html=True)
     
     with col2:
