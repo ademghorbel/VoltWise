@@ -47,3 +47,6 @@ Thumbs.db
 # Project specific
 *.pkl.bak
 test_api_response.py
+
+# Experiments
+experiments/cache/

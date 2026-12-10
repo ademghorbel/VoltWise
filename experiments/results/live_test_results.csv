@@ -1,0 +1,10 @@
+﻿météo,modèle,heures,MAE,RMSE,R²,MAE jour,erreur énergie totale %
+"Météo mesurée (station, idéal)",ANCIEN .pkl tel que l'app le lance,1995,0.212,0.417,0.852,0.368,-33.659
+"Météo mesurée (station, idéal)",ANCIEN pipeline ré-entraîné,1995,0.093,0.231,0.954,0.159,-4.542
+"Météo mesurée (station, idéal)",NOUVEAU (sans lags),1995,0.112,0.265,0.94,0.193,-6.213
+Prévision app (moyenne 4 modèles),ANCIEN .pkl tel que l'app le lance,1995,0.227,0.48,0.803,0.394,-30.561
+Prévision app (moyenne 4 modèles),ANCIEN pipeline ré-entraîné,1995,0.163,0.362,0.888,0.282,-0.281
+Prévision app (moyenne 4 modèles),NOUVEAU (sans lags),1995,0.175,0.372,0.882,0.301,0.53
+Prévision J-1 (la veille),ANCIEN .pkl tel que l'app le lance,1995,0.237,0.513,0.776,0.41,-31.738
+Prévision J-1 (la veille),ANCIEN pipeline ré-entraîné,1995,0.179,0.395,0.867,0.308,-0.314
+Prévision J-1 (la veille),NOUVEAU (sans lags),1995,0.184,0.398,0.865,0.316,-1.404

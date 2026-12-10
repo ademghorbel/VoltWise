@@ -1,0 +1,10 @@
+# Extra packages for the notebooks and experiments/ (the app itself only needs requirements.txt)
+-r requirements.txt
+openpyxl
+statsmodels
+scikit-learn
+matplotlib
+seaborn
+nbconvert
+ipykernel
+certifi
