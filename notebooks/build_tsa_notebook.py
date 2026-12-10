@@ -23,7 +23,13 @@ Plan :
 4. Stationnarité : ADF + KPSS
 5. ACF / PACF
 6. Features temporelles et validation `TimeSeriesSplit`
-7. Comparaison aux baselines (persistance J-1) et diagnostic des résidus (Ljung-Box)
+7. Modèle 1 (temps seul) vs Modèle 2 (+ météo), ancien vs nouveau
+8. Diagnostic des résidus (Ljung-Box)
+9. Le vrai test : avec la météo **prévue** (ce que reçoit l'application)
+10. Une modification à la fois
+11. Choix de la source météo
+12. Choix du modèle : backtest mensuel
+13. Pipeline final (v2) et conclusion
 """)
 
 code("""
@@ -340,48 +346,70 @@ print('Meilleurs paramètres :', grid.best_params_, '| MAE CV :', round(-grid.be
 """)
 
 md("""
-## 7. Comparaison aux baselines
+## 7. Modèle 1 (temps seul) vs Modèle 2 (+ météo), ancien vs nouveau
 
-- **Persistance J-1** : `ŷ(t) = y(t-24)`, la baseline de référence en prévision solaire.
-- **Ancien pipeline** : configuration de `best_model_exogenous.pkl` (imputation saisonnière, `day_name` one-hot, heure brute),
-  entraîné sur l'export brut avec la règle du premier notebook (`--` → 0, donc pannes à 0).
-- **Pipeline TSA** (ce notebook).
+Le premier notebook comparait deux modèles : **Modèle 1** = variables de temps seules (jour + heure),
+**Modèle 2** = temps + variables exogènes (météo). On garde cette structure et on refait les deux avec la logique TSA :
 
-Tous évalués sur les **mêmes heures de test valides** (sans panne). Métriques aussi **de jour uniquement** (la nuit vaut 0 et gonfle le R²).
-Skill score = 1 − MAE_modèle / MAE_persistance.
+| | Ancien pipeline | Nouveau pipeline (TSA) |
+|---|---|---|
+| Modèle 1 | `day_name` + heure | heure sin/cos + lags 24 / 48 (équivalent d'un SARIMA) |
+| Modèle 2 | Modèle 1 + météo imputée par médiane saisonnière | Modèle 1 + météo imputée time-aware (équivalent d'un SARIMAX) |
+
+Ancien pipeline entraîné avec la règle du premier notebook (`--` → 0, donc pannes à 0). Tous évalués sur les **mêmes heures de test valides**,
+avec la **météo mesurée** par la station (cas idéal). Skill = 1 − MAE / MAE de la persistance J-1.
 """)
 code("""
 old_df = df.copy()
 for c in WEATHER: old_df[c] = impute_seasonal(df[c])
 old_df[TARGET] = old_df[TARGET].fillna(0)            # pannes mises à 0, comme avant
-Xo = pd.DataFrame({'hour': old_df.index.hour}, index=old_df.index)
-for c in WEATHER: Xo[c] = old_df[c]
-Xo = Xo.join(pd.get_dummies(pd.Series(old_df.index.day_name(), index=old_df.index), prefix='day', dtype=int))
-old_model = XGBRegressor(random_state=42, learning_rate=0.05, max_depth=5, n_estimators=100)
-old_model.fit(Xo[Xo.index < split], old_df.loc[Xo.index < split, TARGET])
+Xo1 = pd.DataFrame({'hour': old_df.index.hour}, index=old_df.index).join(
+    pd.get_dummies(pd.Series(old_df.index.day_name(), index=old_df.index), prefix='day', dtype=int))
+Xo2 = Xo1.copy()
+for c in WEATHER: Xo2[c] = old_df[c]
+tr_o = Xo1.index < split
+P_OLD = dict(random_state=42, learning_rate=0.05, max_depth=5, n_estimators=100)
+old_m1 = XGBRegressor(**P_OLD).fit(Xo1[tr_o], old_df.loc[tr_o, TARGET])
+old_m2 = XGBRegressor(**P_OLD).fit(Xo2[tr_o], old_df.loc[tr_o, TARGET])
+
+ts_cols = ['hour_sin', 'hour_cos', 'lag_24', 'lag_48', 'roll24_lag24']
+new_m1 = XGBRegressor(**grid.best_params_, random_state=42).fit(X_tr[ts_cols], y_tr)
 
 preds = pd.DataFrame({'réel': y_te,
                       'persistance J-1': X_te['lag_24'],
-                      'ancien pipeline': old_model.predict(Xo.loc[X_te.index]),
-                      'pipeline TSA': np.clip(tsa_model.predict(X_te), 0, None)}, index=X_te.index)
+                      'M1 ancien (jour + heure)': old_m1.predict(Xo1.loc[X_te.index]),
+                      'M1 nouveau (heure sin/cos + lags)': np.clip(new_m1.predict(X_te[ts_cols]), 0, None),
+                      'M2 ancien (+ météo)': old_m2.predict(Xo2.loc[X_te.index]),
+                      'M2 nouveau (+ météo, TSA)': np.clip(tsa_model.predict(X_te), 0, None)}, index=X_te.index)
+MODELS7 = [c for c in preds.columns if c != 'réel']
 
-def scores(p):
+def scores(p, models):
     base = mean_absolute_error(p['réel'], p['persistance J-1'])
     return pd.DataFrame([{'modèle': m, 'MAE': mean_absolute_error(p['réel'], p[m]),
                           'RMSE': np.sqrt(mean_squared_error(p['réel'], p[m])), 'R²': r2_score(p['réel'], p[m]),
                           'skill vs persistance': 1 - mean_absolute_error(p['réel'], p[m]) / base}
-                         for m in ['persistance J-1', 'ancien pipeline', 'pipeline TSA']]).set_index('modèle').round(3)
+                         for m in models]).set_index('modèle').round(3)
 
 daytime = ~preds.index.hour.isin(night_hours)
-print('Toutes heures valides'); display(scores(preds))
-print('Heures de jour uniquement'); display(scores(preds[daytime]))
+print('Toutes heures valides'); display(scores(preds, MODELS7))
+print('Heures de jour uniquement'); display(scores(preds[daytime], MODELS7))
+""")
+md("""
+**Lecture :**
+- **Modèle 1** : la logique TSA divise l'erreur par ~1.5 (les lags disent au modèle s'il faisait beau hier, `day_name` ne connaît que la journée moyenne).
+  Il reste moins bon que la persistance J-1 : entraîné sur mai → oct., testé oct. → janv., un arbre n'extrapole pas vers l'hiver.
+- **Modèle 2** : la météo écrase tout le reste. Les deux pipelines sont proches, le nouveau légèrement meilleur.
+- La conclusion du premier notebook (**les variables exogènes sont indispensables**) est confirmée.
 """)
 code("""
-wk = preds.loc['2024-11-04':'2024-11-11']
-ax = wk.plot(figsize=(14, 5), style=['k-', ':', '--', '-'])
-ax.set_title('Test : une semaine de novembre (le week-end en panne est exclu, donc vide)'); ax.set_ylabel('kW'); plt.show()
+ax = preds.loc['2024-11-04':'2024-11-08', ['réel', 'M2 ancien (+ météo)', 'M2 nouveau (+ météo, TSA)']].plot(figsize=(14, 5), style=['k-', '--', '-'])
+ax.set_title('Test : une semaine de novembre (le week-end en panne est exclu)'); ax.set_ylabel('kW'); plt.show()
 pd.Series(tsa_model.feature_importances_, index=X_tr.columns).sort_values().plot.barh(
-    title='Importance des features (pipeline TSA)', figsize=(8, 5)); plt.show()
+    title='Importance des features (Modèle 2 TSA)', figsize=(8, 5)); plt.show()
+""")
+md("""
+L'irradiance porte l'essentiel de l'importance, puis irradiance × température et l'heure. Les lags pèsent très peu
+**quand l'irradiance de l'heure est connue** : le choix métier des variables du premier notebook était le bon.
 """)
 
 md("""
@@ -391,30 +419,223 @@ Un bon modèle laisse un **bruit blanc**. Test de **Ljung-Box** (H0 = pas d'auto
 calculé sur une série horaire régulière (les heures de panne restent vides).
 """)
 code("""
-resid = (preds['réel'] - preds['pipeline TSA']).asfreq('h')
+resid = (preds['réel'] - preds['M2 nouveau (+ météo, TSA)']).asfreq('h')
 fig, ax = plt.subplots(1, 2, figsize=(14, 4))
 resid.plot(ax=ax[0], title='Résidus (test)', lw=.6)
 plot_acf(resid.dropna(), lags=72, ax=ax[1], title='ACF des résidus')
 plt.show()
 acorr_ljungbox(resid.dropna(), lags=[1, 24, 48], return_df=True).round(4)
 """)
+md("Les résidus restent autocorrélés : nuages persistants, erreurs qui durent plusieurs heures. Il reste du signal temporel non exploité.")
 
 md("""
-## Conclusion (à dire en entretien)
+## 9. Le vrai test : avec la météo **prévue**
 
-Les chiffres exacts sont dans les cellules au-dessus. Le raisonnement à dérouler :
+Jusqu'ici le modèle recevait la météo **mesurée** : c'est connaître le temps parfaitement à l'avance.
+L'application, elle, reçoit des **prévisions** Open-Meteo. On récupère les prévisions archivées pour Sfax sur toute la période
+(ce que l'app aurait vu à l'époque) et on refait les tests avec.
 
-1. **Export brut** : une colonne de temps par variable (vérifiées identiques), dates de l'onduleur en texte français, parsées.
-2. **`--` de la production** : 0 quand il n'y a pas de soleil (< 10 W/m²), **panne** sinon. Les pannes tombent le week-end
-   (à partir de mi-octobre) et pendant la semaine du 16 au 23 décembre. Le premier notebook les avait remplies (à la main et par médiane saisonnière),
-   la règle `--` → 0 les met à 0 kW en plein soleil : dans les deux cas la cible devient synthétique. On ne les impute pas : on les exclut.
-3. **Météo** : les trous d'irradiance sont nocturnes. La méthode saisonnière inventait du soleil la nuit. L'expérience de masquage
-   choisit la méthode par variable (time-aware pour l'irradiance, linéaire pour le reste).
-4. **Structure** (segment continu mai → oct.) : forte saisonnalité journalière (STL), pics ACF tous les 24 h,
-   différence lag 24 stationnaire (ADF + KPSS d'accord), d'où les lags 24 / 48.
-5. **Modèle** : encodage cyclique, lags, `TimeSeriesSplit`, évaluation sur heures valides contre la persistance J-1 et l'ancien pipeline.
-6. **Limites** : ~8 mois de données (pas de cycle annuel complet), une partie du test perdue aux pannes,
-   résidus encore autocorrélés. Pistes : lag 1 h pour un nowcast, SARIMAX ou modèle sur les résidus.
+Deux détails :
+- Open-Meteo date une heure par sa **fin** (valeur à 11h = 10h → 11h), la station par son **début** : on décale la prévision d'une heure.
+- Les lags ne sont pas utilisables dans l'app (pas d'accès à l'onduleur), donc on compare des modèles **sans lags**.
+""")
+code("""
+import json, ssl, urllib.request, urllib.parse, certifi, joblib
+CACHE = ROOT / 'experiments' / 'cache'; CACHE.mkdir(parents=True, exist_ok=True)
+FMODELS = ['ecmwf_ifs025', 'gfs_seamless', 'icon_seamless', 'meteofrance_seamless']
+FVARS = ['global_tilted_irradiance', 'temperature_2m', 'relative_humidity_2m', 'wind_speed_10m']
+cache = CACHE / 'forecast_full.json'
+if cache.exists():
+    full = json.loads(cache.read_text())
+else:
+    params = dict(latitude=34.74, longitude=10.76, start_date=clean.index.min().strftime('%Y-%m-%d'),
+                  end_date=clean.index.max().strftime('%Y-%m-%d'), timezone='Africa/Tunis', wind_speed_unit='ms',
+                  tilt=30, azimuth=0, hourly=','.join(FVARS + ['cloud_cover']), models=','.join(FMODELS))
+    url = 'https://historical-forecast-api.open-meteo.com/v1/forecast?' + urllib.parse.urlencode(params)
+    ctx = ssl.create_default_context(cafile=certifi.where())
+    full = json.load(urllib.request.urlopen(url, context=ctx, timeout=120))
+    cache.write_text(json.dumps(full))
+hf = full['hourly']; tf = pd.to_datetime(hf['time'])
+
+def forecast(models, shift=True):
+    f = pd.DataFrame(index=tf)
+    for var, name in zip(FVARS, [IRR, TEMP, HUM, WIND]):
+        f[name] = pd.DataFrame({m: hf[f'{var}_{m}'] for m in models}, index=tf).astype(float).mean(axis=1)
+    if shift: f = f.shift(-1, freq='h')
+    return f.reindex(clean.index).interpolate(limit=3)
+
+meas = df[IRR]   # irradiance mesurée, non imputée
+print('Corrélation irradiance mesurée / prévue : sans décalage',
+      round(meas.corr(forecast(FMODELS, shift=False)[IRR]), 3), '| décalée d\\'une heure', round(meas.corr(forecast(FMODELS)[IRR]), 3))
+""")
+code("""
+fc_app = forecast(FMODELS)                       # ce que l'app v1 utilisait : moyenne des 4 modèles
+te = (clean.index >= split) & clean[TARGET].notna() & fc_app.notna().all(axis=1)
+y_fc = clean.loc[te, TARGET]; day_fc = ~y_fc.index.hour.isin(night_hours)
+
+def old_feats(w):
+    X = pd.DataFrame({'hour': w.index.hour}, index=w.index)
+    for c in WEATHER: X[c] = w[c]
+    for d in ['Friday', 'Monday', 'Saturday', 'Sunday', 'Thursday', 'Tuesday', 'Wednesday']:
+        X[f'day_{d}'] = (w.index.day_name() == d).astype(int)
+    return X
+
+def new_feats(w):
+    X = pd.DataFrame(index=w.index)
+    X['hour_sin'], X['hour_cos'] = np.sin(2*np.pi*w.index.hour/24), np.cos(2*np.pi*w.index.hour/24)
+    for c in WEATHER: X[c] = w[c]
+    X['irr_x_temp'] = w[IRR] * w[TEMP]
+    return X
+
+# 1) le modèle sauvegardé que l'app v1 chargeait
+pkl = joblib.load(ROOT / 'experiments' / 'legacy' / 'best_model_exogenous.pkl')
+cols_pkl = pkl.get_booster().feature_names
+raw_night = pkl.predict(old_feats(fc_app[te])[cols_pkl])[~day_fc]
+print(f'.pkl de l\\'app v1, prédiction brute la nuit : moyenne {raw_night.mean():.2f} kW (devrait être 0)')
+
+# 2) l'ancien pipeline ré-entraîné correctement : labels du fichier BDDsfax, météo médiane saisonnière
+bdd = pd.read_excel(ROOT / 'BDDsfax.xlsx').replace('--', np.nan).set_index('Heure').apply(pd.to_numeric, errors='coerce')
+bdd = bdd.loc[:split - pd.Timedelta(hours=1)]
+sb = bdd.index.month.map({12:'W',1:'W',2:'W',3:'Sp',4:'Sp',5:'Sp',6:'Su',7:'Su',8:'Su',9:'A',10:'A',11:'A'})
+for c in WEATHER: bdd[c] = bdd[c].fillna(bdd[c].groupby(sb).transform('median'))
+old_re = XGBRegressor(random_state=42, learning_rate=0.05, max_depth=3, n_estimators=200).fit(old_feats(bdd[WEATHER])[cols_pkl], bdd[TARGET].fillna(0))
+
+# 3) le nouveau pipeline sans lags, entraîné sur la station
+tr_ok = (clean.index < split) & clean[TARGET].notna()
+new_nl = XGBRegressor(random_state=42, learning_rate=0.05, max_depth=3, n_estimators=200).fit(new_feats(clean.loc[tr_ok, WEATHER]), clean.loc[tr_ok, TARGET])
+
+def sc(p, y=y_fc, d=day_fc):
+    p = np.clip(np.asarray(p, float), 0, None)
+    return {'MAE': mean_absolute_error(y, p), 'MAE jour': mean_absolute_error(y[d], p[d]),
+            'énergie %': 100 * (p.sum() - y.sum()) / y.sum()}
+
+pd.DataFrame({'.pkl de l\\'app v1 (tel quel)': sc(pkl.predict(old_feats(fc_app[te])[cols_pkl])),
+              'ancien pipeline ré-entraîné': sc(old_re.predict(old_feats(fc_app[te])[cols_pkl])),
+              'nouveau pipeline sans lags': sc(new_nl.predict(new_feats(fc_app[te])))}).T.round(3)
+""")
+md("""
+**Lecture :**
+- Le fichier `.pkl` que l'app chargeait est **cassé** : sauvegardé avec une autre version d'XGBoost, il a perdu sa valeur de départ.
+  Il prédit une puissance négative la nuit (masquée par un `max(0, …)` dans l'app) et **sous-estime l'énergie d'environ 30 %**.
+- Ré-entraînés correctement, ancien et nouveau pipeline sont **à égalité** avec la météo prévue : l'écart est de l'ordre du bruit.
+- Avec la météo mesurée l'erreur était ~0.09 kW, avec la prévision ~0.16 kW : **la qualité de la prévision météo est le vrai goulot**.
+""")
+
+md("""
+## 10. Une modification à la fois
+
+Pour savoir ce que chaque étape apporte, on part de l'ancien pipeline et on ajoute les changements un par un,
+avec les **mêmes réglages d'arbre** (200 arbres, profondeur 3), évalué avec la météo prévue et avec la météo mesurée.
+""")
+code("""
+meas_te = clean[WEATHER]
+old_w_clean_tr = old_df.loc[tr_ok, WEATHER]     # météo médiane saisonnière, heures de cible valides
+steps = [
+    ('1 ancien : labels BDDsfax + météo médiane + jour/heure', old_feats, old_feats(bdd[WEATHER]), bdd[TARGET].fillna(0)),
+    ('2 + labels propres (pannes exclues)', old_feats, old_feats(old_w_clean_tr), clean.loc[tr_ok, TARGET]),
+    ('3 + météo imputée time-aware', old_feats, old_feats(clean.loc[tr_ok, WEATHER]), clean.loc[tr_ok, TARGET]),
+    ('4 + heure sin/cos, irr × temp, sans jour', new_feats, new_feats(clean.loc[tr_ok, WEATHER]), clean.loc[tr_ok, TARGET]),
+]
+rows = []
+for name, feat, Xs, ys in steps:
+    m = XGBRegressor(random_state=42, learning_rate=0.05, max_depth=3, n_estimators=200).fit(Xs[[c for c in Xs.columns]], ys)
+    cols = list(Xs.columns)
+    rows.append({'étape': name,
+                 'MAE prévision': sc(m.predict(feat(fc_app[te])[cols]))['MAE'],
+                 'MAE mesurée': sc(m.predict(feat(meas_te[te])[cols]))['MAE']})
+pd.DataFrame(rows).set_index('étape').round(3)
+""")
+md("""
+Les écarts entre étapes sont petits (~0.01 kW). Avec la météo mesurée, les **labels propres** aident le plus.
+Avec la météo prévue, tout se vaut : l'erreur de prévision domine. Les étapes 2 à 4 rendent surtout le pipeline **juste**
+(pas de faux labels, pas de soleil la nuit, pas de variable sans sens physique), sans gain de précision visible.
+""")
+
+md("""
+## 11. Quelle source météo ?
+
+On compare chaque modèle météo d'Open-Meteo à l'irradiance mesurée par la station (heures de jour, période de test),
+puis l'erreur sur la puissance avec le modèle le plus simple, `P = k × irradiance` (k appris sur la station).
+""")
+code("""
+from sklearn.linear_model import LinearRegression
+from sklearn.ensemble import RandomForestRegressor
+k_lin = LinearRegression(fit_intercept=False).fit(clean.loc[tr_ok, [IRR]], clean.loc[tr_ok, TARGET])
+sources = {m.split('_')[0].upper(): [m] for m in FMODELS}
+sources['MOYENNE 4 (app v1)'] = FMODELS
+sources['ECMWF + MÉTÉO-FRANCE (choisi)'] = ['ecmwf_ifs025', 'meteofrance_seamless']
+rows = []
+for name, ms in sources.items():
+    f = forecast(ms)
+    okd = (clean.index >= split) & ~clean.index.hour.isin(night_hours) & meas.notna() & f[IRR].notna()
+    err = f.loc[okd, IRR] - meas[okd]
+    rows.append({'source': name, 'MAE irradiance (W/m²)': err.abs().mean(), 'biais (W/m²)': err.mean(),
+                 **{k: v for k, v in sc(k_lin.predict(f.loc[te, [IRR]])).items()}})
+pd.DataFrame(rows).set_index('source').round(3)
+""")
+md("""
+- **GFS** surestime le soleil d'environ 60 W/m² et tire la moyenne des 4 vers le haut.
+- La moyenne **ECMWF + Météo-France** a la plus faible erreur d'irradiance et une énergie totale quasi exacte : c'est la source retenue.
+- Une correction de biais (MOS) apprise sur l'été a été testée (`experiments/weather_test.py`) : elle dégrade l'hiver, donc elle n'est pas utilisée.
+""")
+
+md("""
+## 12. Quel modèle ? Backtest mensuel
+
+Un seul découpage train/test peut tromper. On fait un **backtest glissant** : pour chaque mois d'août à janvier,
+on entraîne sur tout ce qui précède et on teste sur ce mois, avec la météo prévue ECMWF + Météo-France.
+Nouveau candidat : un modèle **appris directement sur la météo prévue** (il reçoit pendant l'entraînement le même type d'entrée que dans l'app).
+""")
+code("""
+fc_best = forecast(['ecmwf_ifs025', 'meteofrance_seamless'])
+yall = clean[TARGET]
+cands = {
+    'P = k × irradiance':            (lambda w: w[[IRR]], lambda: LinearRegression(fit_intercept=False), 'station'),
+    'XGBoost petit':                 (new_feats, lambda: XGBRegressor(random_state=42, learning_rate=0.05, max_depth=3, n_estimators=200), 'station'),
+    'Random Forest':                 (new_feats, lambda: RandomForestRegressor(300, min_samples_leaf=5, random_state=42, n_jobs=-1), 'station'),
+    'Random Forest appris sur prévision': (new_feats, lambda: RandomForestRegressor(300, min_samples_leaf=5, random_state=42, n_jobs=-1), 'forecast'),
+}
+rows = []
+for month in pd.period_range('2024-08', '2025-01', freq='M'):
+    trm = (clean.index < month.start_time) & yall.notna()
+    tem = (clean.index >= month.start_time) & (clean.index <= month.end_time) & yall.notna() & fc_best.notna().all(axis=1)
+    for name, (feat, make, src) in cands.items():
+        W = clean[WEATHER] if src == 'station' else fc_best
+        ok = trm & W.notna().all(axis=1)
+        m = make().fit(feat(W[ok]), yall[ok])
+        p = np.clip(m.predict(feat(fc_best[tem])), 0, None)
+        rows.append({'mois': str(month), 'modèle': name, 'MAE': mean_absolute_error(yall[tem], p)})
+bt = pd.DataFrame(rows).pivot(index='modèle', columns='mois', values='MAE')
+bt['moyenne'] = bt.mean(axis=1)
+bt = bt.sort_values('moyenne')
+display(bt.round(3))
+ax = bt.drop(columns='moyenne').T.plot(marker='o', figsize=(12, 4), title='MAE par mois (météo prévue ECMWF + Météo-France)')
+ax.set_ylabel('kW'); plt.show()
+""")
+md("""
+Le **Random Forest appris sur la météo prévue** est le meilleur **chaque mois**, environ 12 % d'erreur en moins que les autres,
+qui sont entre eux à égalité (XGBoost, Random Forest station, `k × irradiance`). En apprenant sur des prévisions,
+il apprend à vivre avec leurs erreurs. Le gain n'apparaissait pas sur un seul découpage : d'où l'intérêt du backtest.
+""")
+
+md("""
+## 13. Pipeline final (v2) et conclusion
+
+**Ce que l'application utilise maintenant** (`train_final_model.py`, `models/`) :
+1. **Données** : export brut, `--` → 0 sans soleil, pannes exclues (pas d'imputation de la cible).
+2. **Météo** : prévision Open-Meteo, moyenne **ECMWF + Météo-France**, décalée d'une heure pour s'aligner sur la station.
+3. **Modèle** : **Random Forest appris sur la météo prévue**, features = heure sin/cos, vent, humidité, température, irradiance, irradiance × température.
+4. **Secours** : `P = k × irradiance` (k ≈ 0.00405 kW par W/m²) si le modèle ne se charge pas. Sous 10 W/m², la prédiction vaut 0.
+
+**Ce que l'analyse a appris :**
+- Le choix métier des variables (heure + météo) était juste : l'irradiance explique l'essentiel, les variables de jour n'ont pas de sens.
+- La TSA (STL, ADF/KPSS, ACF) explique la structure (cycle journalier très fort, d'où les lags 24 / 48) et améliore beaucoup
+  un modèle **sans météo**, mais apporte peu quand l'irradiance est connue.
+- Les vrais gains viennent de : un **modèle sauvegardé qui fonctionne**, une **meilleure source météo**, un modèle **appris sur des prévisions**,
+  et une évaluation honnête (labels réels, validation dans l'ordre du temps, baseline de persistance, backtest mensuel).
+
+**Limites :** ~8 mois de données (pas de cycle annuel complet, août/septembre sous-estimés quand le modèle n'a vu que l'été naissant),
+résidus encore autocorrélés, erreur dominée par la prévision météo.
 """)
 
 nb = nbf.v4.new_notebook(cells=cells, metadata={'kernelspec': {'name': 'voltwise', 'display_name': 'VoltWise (.venv)', 'language': 'python'}})

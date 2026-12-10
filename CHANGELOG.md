@@ -56,6 +56,12 @@ After the first version, a review of the data and the app found four problems:
 - Checked in the browser: night 0 kW, clear December noon about 3.3 kW (the plant's real value), 13.6 kWh for a partly cloudy December day
   (real December/January days: 12 to 21 kWh).
 
+### Step 5: notebook 02 holds every result
+- `notebooks/02_time_series_analysis.ipynb` sections 7-13: Model 1 (time only) vs Model 2 (+ weather) old vs new,
+  residuals, the forecast-weather test (broken .pkl), one change at a time, weather source choice, monthly backtest, final pipeline.
+
+### Step 6: docs
+- README: v2 model, features, how to retrain, project structure.
+
 ### Still to do
-- Step 5: update notebook 02 with all v2 results.
-- Step 6: README, then decide whether to merge into `main`.
+- Decide whether to merge `v2-improvements` into `main`.

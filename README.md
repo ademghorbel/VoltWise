@@ -6,11 +6,11 @@ A real-time solar power production forecasting application with interactive weat
 
 This project provides:
 - **Real-time weather data** from Open-Meteo (free, no API key needed)
-- **ML-powered solar production forecasts** using fine-tuned XGBoost model with exogenous features
+- **ML-powered solar production forecasts** using a Random Forest trained on forecast weather
 - **Interactive Streamlit dashboard** with live charts and analytics, in a dark lemon-noir theme
 - **24-hour production forecasts** with weather correlation analysis
 
-**Status**: ✅ Fully operational with trained XGBoost model + AI-powered battery recommendations
+**Status**: ✅ Fully operational with the v2 Random Forest model + AI-powered battery recommendations
 
 ---
 
@@ -45,12 +45,17 @@ See **AI_RECOMMENDATION_GUIDE.md** for complete documentation.
 ├── .streamlit/config.toml          # Dark theme settings
 ├── config.py                       # Configuration and constants
 ├── weather_api.py                  # Open-Meteo weather + geocoding integration
-├── model_utils.py                  # XGBoost model loading and prediction
+├── model_utils.py                  # Model loading, features, fallback
 ├── energy_recommendation_agent.py  # AI-powered battery recommendation agent
-├── best_model_exogenous.pkl        # Fine-tuned XGBoost model (trained)
-├── BDDsfax.xlsx                    # Training dataset (Sfax, Tunisia)
+├── train_final_model.py            # Trains the production model
+├── models/                         # pv_rf_forecast.joblib + model_meta.json
+├── data/BDD_to_Edam.xlsx           # Raw plant export (Sfax, Tunisia)
+├── BDDsfax.xlsx                    # v1 training file (hand-filled outages)
 ├── notebooks/
-│   └── model_training.ipynb        # ML model development notebook
+│   ├── model_training.ipynb        # v1 model development
+│   └── 02_time_series_analysis.ipynb  # v2 time series analysis + decisions
+├── experiments/                    # Scripts behind each v2 decision
+├── CHANGELOG.md                    # What changed and why
 ├── assets/
 │   └── logo.png                    # Dashboard logo
 ├── AI_RECOMMENDATION_GUIDE.md       # AI agent integration documentation
@@ -165,7 +170,7 @@ Dashboard opens at: `http://localhost:8501`
 #### 📈 48-Hour Production Forecast
 - Predicted solar power output (kW) with trend visualization
 - High production threshold indicator
-- 3-hour steps for planning
+- Hourly steps
 
 #### 🌡️ Weather Forecast
 - Temperature trends (24 hours)
@@ -180,48 +185,47 @@ Dashboard opens at: `http://localhost:8501`
 
 ---
 
-## 🤖 Machine Learning Model
+## 🤖 Machine Learning Model (v2)
+
+See `CHANGELOG.md` for what changed from v1 and why. The original version is tagged `v1-original`.
 
 ### Model Details
-- **Type**: XGBoost Regressor (fine-tuned)
-- **Training Data**: Historical solar production data from Sfax, Tunisia
-- **Dataset**: BDDsfax.xlsx (hourly measurements)
-- **Model File**: `best_model_exogenous.pkl`
+- **Type**: Random Forest trained on Open-Meteo **forecast** weather (the same kind of input the app receives)
+- **Weather input**: average of the ECMWF and Météo-France forecasts (most accurate pair for Sfax)
+- **Training data**: `data/BDD_to_Edam.xlsx`, the raw plant export (Sfax, May 2024 to Jan 2025); inverter outage hours excluded
+- **Model files**: `models/pv_rf_forecast.joblib` + `models/model_meta.json`
+- **Fallback**: power = k × irradiance (k ≈ 0.00405 kW per W/m²) if the model file cannot be loaded
 
-### Features Used (Exogenous)
-- `hour` - Hour of day (0-23)
-- `Température ambiante(℃)` - Ambient temperature
-- `Humidité ambiante(%RH)` - Relative humidity
-- `Vitesse vent(m/s)` - Wind speed
-- `Irradiation transitoire pente(W/㎡)` - Solar irradiance
-- `day_Monday` to `day_Sunday` - Day of week (one-hot encoded)
+### Features
+- `hour_sin`, `hour_cos` - hour of day, encoded so 23h and 0h are neighbours
+- `Vitesse vent(m/s)`, `Humidité ambiante(%RH)`, `Température ambiante(℃)` - forecast weather
+- `Irradiation transitoire pente(W/㎡)` - forecast tilted irradiance (30°, facing south)
+- `irr_x_temp` - irradiance × temperature (panels lose output when hot)
 
 ### Performance
-- Uses real trained model from `best_model_exogenous.pkl`
-- Exogenous features incorporate weather variables
-- Non-negative predictions (physical constraint enforced)
+- Monthly backtest Aug 2024 to Jan 2025 with real past forecasts: MAE 0.177 kW, best model every month
+  (XGBoost 0.198, k × irradiance 0.204)
+- Below 10 W/m² the prediction is 0 (the inverter does not produce)
 
 ---
 
 ## 📚 Development & Training
 
-### Jupyter Notebook
-The ML model development is documented in `notebooks/model_training.ipynb`:
-- Data exploration and preprocessing
-- Feature engineering
-- Model training and evaluation
-- Hyperparameter tuning
+### Notebooks
+- `notebooks/model_training.ipynb` - v1: EDA, seasonal imputation, XGBoost, grid search
+- `notebooks/02_time_series_analysis.ipynb` - v2: cleaning from the raw export, time series analysis
+  (STL, ADF/KPSS, ACF/PACF), tests with forecast weather, weather source and model choice.
+  Built by `notebooks/build_tsa_notebook.py`; run with the `voltwise` kernel (`.venv`).
 
-### Training Data
-- **Source**: `BDDsfax.xlsx`
-- **Location**: Sfax, Tunisia
-- **Variables**: Temperature, humidity, wind, irradiance, power output
+### Experiments
+`experiments/` holds the scripts behind each v2 decision, see `experiments/README.md`.
 
-To retrain the model:
-1. Open `notebooks/model_training.ipynb` in Jupyter
-2. Update training parameters if needed
-3. Run all cells to train XGBoost
-4. Export model as `best_model_exogenous.pkl`
+### Retrain the model
+```bash
+.venv\Scripts\python.exe -m pip install -r requirements-notebook.txt
+.venv\Scripts\python.exe train_final_model.py
+```
+This rebuilds `models/pv_rf_forecast.joblib` and `models/model_meta.json`.
 
 ---
 
@@ -235,7 +239,7 @@ OPENROUTER_MODEL=nvidia/nemotron-3.5-lightning:free    # Optional preferred mode
 
 ### Configuration (config.py, weather_api.py, energy_recommendation_agent.py)
 - `MODEL_PATH` - Path to trained model file
-- `FEATURE_COLUMNS_EXOGENOUS` - Features expected by model
+- `FEATURE_COLUMNS`, `WEATHER_MODELS`, `FALLBACK_K` - model features, weather source, fallback
 - `OPENROUTER_API_KEY` / `OPENROUTER_MODEL` - AI agent key and preferred model
 - `GEOCODE_URL` / `FORECAST_URL` (weather_api.py) - Open-Meteo endpoints
 - `FREE_MODELS` (energy_recommendation_agent.py) - free fallback models, tried in order
